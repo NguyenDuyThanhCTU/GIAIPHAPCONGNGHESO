@@ -1,0 +1,646 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql" // MariaDB sử dụng driver mysql
+  url      = env("DATABASE_URL")
+}
+
+// ==========================================
+// 1. NHÓM QUẢN TRỊ HỆ THỐNG (SYSTEM & AUTH)
+// ==========================================
+
+enum UserRole {
+  ADMIN
+  EDITOR
+}
+
+model User {
+  id        String   @id @default(uuid())
+  username  String   @unique
+  email     String   @unique
+  password  String // Lưu hash password
+  name      String?
+  avatar    String?
+  role      UserRole @default(EDITOR)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  // Mặc định cho mỗi user 100MB (100 * 1024 * 1024 bytes)
+
+  // Quan hệ
+  posts      Post[]
+  orders     Order[]
+  auditLogs  AuditLog[]
+  mediaFiles MediaFile[]
+  reviews    Review[]
+  comments   Comment[]
+
+  @@map("users")
+}
+
+model AuditLog {
+  id         String  @id @default(uuid())
+  action     String // Ví dụ: "DELETE_PRODUCT", "UPDATE_SETTING"
+  entityId   String? // ID của đối tượng bị tác động
+  entityType String // Ví dụ: "Product", "User"
+  details    String? @db.Text // JSON string lưu chi tiết thay đổi
+  ipAddress  String?
+  userAgent  String?
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id])
+
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@map("audit_logs")
+}
+
+model SystemSetting {
+  id       String  @id @default(uuid())
+  key      String  @unique // Ví dụ: "site_logo", "site_name", "maintenance_mode"
+  value    String? @db.LongText
+  group    String // Ví dụ: "general", "email", "social"
+  isPublic Boolean @default(true) // Có public ra API cho frontend không
+
+  @@map("system_settings")
+}
+
+// ==========================================
+// 2. NHÓM NỘI DUNG (CMS: BLOG & PAGES)
+// ==========================================
+
+// 1. Enum trạng thái bài viết
+enum PostStatus {
+  PUBLISHED // Đã xuất bản
+  DRAFT // Bản nháp
+  ARCHIVED // Lưu trữ/Ẩn
+}
+
+// 2. Chuyên mục bài viết
+model PostCategory {
+  id          String  @id @default(uuid())
+  title       String
+  slug        String  @unique
+  description String?
+  posts       Post[] // Quan hệ 1-N
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("post_categories")
+}
+
+// 3. Thẻ bài viết (Tags)
+model Tag {
+  id    String @id @default(uuid())
+  name  String
+  slug  String @unique
+  posts Post[] // Quan hệ N-N (Prisma tự tạo bảng trung gian)
+
+  @@map("tags")
+}
+
+// 4. Bài viết (Post)
+model Post {
+  id        String     @id @default(uuid())
+  title     String
+  slug      String     @unique
+  thumbnail String?
+  excerpt   String?    @db.Text // Mô tả ngắn (Sapo)
+  content   String     @db.LongText // Nội dung chính (HTML)
+  status    PostStatus @default(DRAFT)
+  viewCount Int        @default(0)
+
+  // Quan hệ chuyên mục
+  categoryId String?
+  category   PostCategory? @relation(fields: [categoryId], references: [id])
+
+  // Quan hệ Tags (N-N)
+  tags Tag[]
+
+  // Quan hệ tác giả (User)
+  authorId String
+  author   User   @relation(fields: [authorId], references: [id])
+
+  publishedAt DateTime? // Ngày xuất bản
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@map("posts")
+}
+
+model Page {
+  id       String  @id @default(uuid())
+  title    String
+  slug     String  @unique // vd: "gioi-thieu", "chinh-sach-bao-mat"
+  content  String? @db.LongText
+  isActive Boolean @default(true)
+
+  // SEO Fields
+  metaTitle String?
+  metaDesc  String? @db.Text
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("pages")
+}
+
+// ==========================================
+// 3. NHÓM BÁN HÀNG (E-COMMERCE)
+// ==========================================
+
+model Brand {
+  id          String  @id @default(uuid())
+  name        String
+  slug        String  @unique
+  image       String? // Logo thương hiệu
+  description String? @db.Text
+
+  products Product[] // Quan hệ 1-N (Một brand có nhiều sản phẩm)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("brands")
+}
+
+// Bảng chứa tên thuộc tính: Màu sắc, Size, Chất liệu
+model Attribute {
+  id   String @id @default(uuid())
+  name String // Tên hiển thị (Màu sắc)
+  code String @unique // Mã code (color, size) - dùng để nhận diện loại
+
+  values AttributeValue[] // Quan hệ 1-N
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("attributes")
+}
+
+// Bảng chứa giá trị thuộc tính: Đỏ, Xanh, S, M, XL
+model AttributeValue {
+  id        String  @id @default(uuid())
+  value     String // Giá trị hiển thị
+  valueCode String? // Mã màu (Hex code) nếu là màu sắc (VD: #ff0000)
+
+  attributeId String
+  attribute   Attribute @relation(fields: [attributeId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("attribute_values")
+}
+
+model ProductCategory {
+  id          String  @id @default(uuid())
+  title       String
+  slug        String  @unique
+  image       String? // Ảnh đại diện danh mục
+  description String? @db.Text
+
+  products Product[] // Quan hệ 1-N
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("product_categories")
+}
+
+enum ProductStatus {
+  DRAFT
+  ACTIVE
+  ARCHIVED
+}
+
+enum ProductType {
+  SIMPLE // Sản phẩm đơn (VD: Cái cốc)
+  VARIABLE // Sản phẩm biến thể (VD: Quần áo có Size/Màu)
+}
+
+// Cập nhật Model Product
+model Product {
+  id   String  @id @default(uuid())
+  name String
+  slug String  @unique
+  sku  String? @unique // Mã sản phẩm (cho SP đơn)
+
+  // Giá & Kho (cho SP đơn)
+  price     Float  @default(0) // Giá bán
+  salePrice Float? // Giá khuyến mãi
+  stock     Int    @default(0) // Tồn kho
+
+  image   String? // Ảnh đại diện
+  gallery String? @db.Text // Danh sách ảnh phụ (Lưu dạng JSON string hoặc chuỗi cách nhau dấu phẩy)
+
+  description String? @db.LongText // Mô tả chi tiết (HTML)
+  shortDesc   String? @db.Text // Mô tả ngắn
+
+  status ProductStatus @default(DRAFT)
+  type   ProductType   @default(SIMPLE)
+
+  // Quan hệ
+  brandId String?
+  brand   Brand?  @relation(fields: [brandId], references: [id])
+
+  categoryId String?
+  category   ProductCategory? @relation(fields: [categoryId], references: [id])
+
+  // Biến thể (Nếu là VARIABLE)
+  variants           ProductVariant[]
+  order              OrderItem[]
+  // Thuộc tính đã chọn (Lưu dạng JSON để tiện hiển thị. VD: ["Màu sắc", "Kích thước"])
+  selectedAttributes String?          @db.Text
+
+  reviews        Review[]
+  comments       Comment[]
+  flashSaleItems FlashSaleItem[]
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  @@map("products")
+}
+
+// Model Biến thể (Product Variant)
+model ProductVariant {
+  id        String  @id @default(uuid())
+  sku       String? // SKU riêng cho biến thể
+  price     Float   @default(0)
+  salePrice Float?
+  stock     Int     @default(0)
+  image     String? // Ảnh riêng của biến thể (VD: Màu đỏ ảnh khác)
+
+  // Các lựa chọn (Lưu JSON để dễ truy vấn. VD: { "Màu sắc": "Đỏ", "Size": "M" })
+  options String @db.Text
+
+  // Tên biến thể tự sinh (VD: Áo thun - Đỏ - M)
+  name String?
+
+  productId String
+  product   Product     @relation(fields: [productId], references: [id], onDelete: Cascade)
+  order     OrderItem[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("product_variants")
+}
+
+enum ReviewStatus {
+  PENDING // Chờ duyệt
+  APPROVED // Đã duyệt (Hiện lên web)
+  HIDDEN // Đã ẩn (Spam/Vi phạm)
+}
+
+// 2. Model Review
+model Review {
+  id      String       @id @default(uuid())
+  rating  Int          @default(5) // 1 đến 5 sao
+  comment String?      @db.Text
+  status  ReviewStatus @default(PENDING)
+
+  // Quan hệ User (Người đánh giá)
+  userId     String?
+  user       User?   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  guestName  String?
+  guestEmail String?
+  // Quan hệ Product (Sản phẩm được đánh giá)
+  productId  String
+  product    Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("reviews")
+}
+
+model Comment {
+  id      String       @id @default(uuid())
+  content String       @db.Text
+  status  ReviewStatus @default(PENDING)
+
+  // Quan hệ User
+  userId String?
+  user   User?   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  guestName  String?
+  guestEmail String?
+
+  // Quan hệ Product
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  // Quan hệ Phản hồi (Để Admin trả lời hoặc khách trả lời nhau)
+  parentId String?
+  parent   Comment?  @relation("CommentReplies", fields: [parentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  replies  Comment[] @relation("CommentReplies")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("comments")
+}
+
+enum DiscountType {
+  PERCENT // Giảm theo phần trăm (VD: 10%)
+  FIXED // Giảm tiền mặt (VD: 50.000đ)
+}
+
+model Coupon {
+  id    String       @id @default(uuid())
+  code  String       @unique // Mã giảm giá (VD: SALE50)
+  type  DiscountType @default(PERCENT)
+  value Float // Giá trị giảm (10 hoặc 50000)
+
+  startDate DateTime
+  endDate   DateTime
+
+  usageLimit Int? // Giới hạn số lượt dùng (Null = Vô hạn)
+  usedCount  Int  @default(0) // Số lượt đã dùng
+
+  minOrderValue Float @default(0) // Giá trị đơn tối thiểu để áp dụng
+
+  isActive Boolean @default(true) // Trạng thái bật/tắt
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("coupons")
+}
+
+model FlashSale {
+  id        String   @id @default(uuid())
+  name      String
+  startTime DateTime
+  endTime   DateTime
+  isActive  Boolean  @default(true)
+
+  items FlashSaleItem[] // Danh sách sản phẩm trong đợt sale này
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("flash_sales")
+}
+
+model FlashSaleItem {
+  id String @id @default(uuid())
+
+  // Quan hệ Flash Sale
+  flashSaleId String
+  flashSale   FlashSale @relation(fields: [flashSaleId], references: [id], onDelete: Cascade)
+
+  // Quan hệ Sản phẩm
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  // Cấu hình Sale
+  salePrice Float // Giá bán trong đợt Flash Sale
+  stock     Int // Số lượng giới hạn cho đợt sale này (VD: Chỉ sale 10 cái)
+  sold      Int   @default(0) // Số lượng đã bán được trong đợt sale
+
+  @@map("flash_sale_items")
+}
+
+// ==========================================
+// 4. NHÓM ĐƠN HÀNG & KHÁCH HÀNG (ORDER)
+// ==========================================
+
+enum OrderStatus {
+  PENDING // Chờ xác nhận
+  PROCESSING // Đang xử lý / Đóng gói
+  SHIPPING // Đang giao hàng
+  DELIVERED // Đã giao thành công
+  CANCELLED // Đã hủy
+  RETURNED // Trả hàng
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  REFUNDED
+}
+
+// 1. Đơn hàng
+model Order {
+  id   String @id @default(uuid())
+  code String @unique // Mã đơn hàng (VD: ORD-123456)
+
+  // Thông tin người mua (Liên kết mềm, nếu guest thì null)
+  userId String?
+  user   User?   @relation(fields: [userId], references: [id])
+
+  // Thông tin người nhận (Lưu cứng tại thời điểm đặt)
+  customerName    String
+  customerPhone   String
+  customerEmail   String?
+  shippingAddress String  @db.Text
+  note            String? @db.Text
+
+  // Tài chính
+  totalAmount    Float // Tổng tiền hàng
+  shippingFee    Float @default(0)
+  discountAmount Float @default(0) // Tiền giảm giá
+  finalAmount    Float // Khách phải trả (Total + Ship - Discount)
+
+  paymentMethod String // COD, BANKING, MOMO...
+  paymentStatus PaymentStatus @default(PENDING)
+
+  status OrderStatus @default(PENDING)
+
+  // Vận chuyển
+  carrier String? // Đơn vị vận chuyển (VD: GHTK, GHN, VIETTEL...)
+
+  trackingCode   String? // Mã vận đơn
+  // Thông tin xuất hóa đơn (VAT)
+  taxId          String? // Mã số thuế khách hàng
+  companyName    String? // Tên công ty/đơn vị mua hàng
+  companyAddress String? // Địa chỉ công ty
+
+  // Quản lý chứng từ
+  invoiceNumber String? // Số hóa đơn (VD: HD00123) - Dùng để map với phần mềm kế toán
+  invoiceDate   DateTime? // Ngày xuất hóa đơn
+  // Chi tiết đơn hàng
+  items         OrderItem[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("orders")
+}
+
+// 2. Chi tiết sản phẩm trong đơn
+model OrderItem {
+  id String @id @default(uuid())
+
+  orderId String
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  // Liên kết sản phẩm (Để truy xuất ảnh, tên gốc)
+  productId String
+  product   Product @relation(fields: [productId], references: [id])
+
+  // Liên kết biến thể (Nếu có)
+  variantId String?
+  variant   ProductVariant? @relation(fields: [variantId], references: [id])
+
+  // Lưu cứng thông tin tại thời điểm mua (Quan trọng)
+  productName String // Tên SP + Tên biến thể (VD: Áo thun - Đỏ - M)
+  price       Float // Giá tại thời điểm mua
+  quantity    Int
+
+  @@map("order_items")
+}
+
+// ==========================================
+// 5. NHÓM MEDIA & LIÊN HỆ
+// ==========================================
+
+model MediaFile {
+  id       String  @id @default(uuid())
+  filename String
+  url      String
+  mimeType String?
+  size     Int     @default(0)
+  altText  String?
+
+  userId String?
+  user   User?   @relation(fields: [userId], references: [id])
+  // -------------------------------------------------
+
+  createdAt DateTime @default(now())
+
+  @@map("media_files")
+}
+
+model ContactSubmission {
+  id        String  @id @default(uuid())
+  name      String
+  email     String
+  phone     String?
+  subject   String?
+  message   String  @db.Text
+  ipAddress String?
+  isRead    Boolean @default(false)
+
+  createdAt DateTime @default(now())
+
+  @@map("contact_submissions")
+}
+
+model Redirect {
+  id          String  @id @default(uuid())
+  source      String  @unique // Link cũ (VD: /san-pham-cu)
+  destination String // Link mới (VD: /san-pham-moi)
+  type        Int     @default(301) // 301 (Vĩnh viễn) hoặc 302 (Tạm thời)
+  isActive    Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("redirects")
+}
+
+model Menu {
+  id    String     @id @default(uuid())
+  title String // Tên gợi nhớ (VD: Menu Chính, Menu Chân trang 1)
+  slug  String     @unique // Định danh để code gọi (VD: header-main, footer-1)
+  items MenuItem[] // Quan hệ 1-N
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("menus")
+}
+
+model MenuItem {
+  id     String @id @default(uuid())
+  title  String // Tên hiển thị (VD: Trang chủ)
+  url    String // Đường dẫn (VD: /, /gioi-thieu)
+  target String @default("_self") // _self hoặc _blank
+  order  Int    @default(0) // Số thứ tự sắp xếp
+
+  // Quan hệ đệ quy (Menu đa cấp)
+  parentId String?
+  parent   MenuItem?  @relation("MenuHierarchy", fields: [parentId], references: [id], onDelete: Cascade)
+  children MenuItem[] @relation("MenuHierarchy")
+
+  // Thuộc về Menu nào
+  menuId String
+  menu   Menu   @relation(fields: [menuId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("menu_items")
+}
+
+model Slider {
+  id    String       @id @default(uuid())
+  title String // Tên gợi nhớ (VD: Slider Trang chủ)
+  code  String       @unique // Mã định danh (VD: home-hero)
+  items SliderItem[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("sliders")
+}
+
+model SliderItem {
+  id          String  @id @default(uuid())
+  title       String? // Tiêu đề ảnh (Alt text)
+  image       String // URL ảnh Desktop
+  mobileImage String? // URL ảnh Mobile (Tùy chọn)
+  link        String? // Link khi click vào banner
+  description String? // Mô tả hiển thị trên banner
+  order       Int     @default(0) // Sắp xếp
+
+  sliderId String
+  slider   Slider @relation(fields: [sliderId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("slider_items")
+}
+
+model Testimonial {
+  id       String  @id @default(uuid())
+  name     String // Tên khách hàng
+  role     String? // Chức vụ (VD: CEO ABC, Khách hàng thân thiết)
+  content  String  @db.Text // Nội dung nhận xét
+  avatar   String? // Avatar khách hàng
+  rating   Int     @default(5) // Số sao (1-5)
+  isActive Boolean @default(true) // Hiển thị hay không
+  order    Int     @default(0) // Sắp xếp
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("testimonials")
+}
+
+model WebVisit {
+  id        String   @id @default(uuid())
+  path      String // Trang họ truy cập
+  ipHash    String? // Mã hóa IP để đếm Unique Visitor (nếu cần)
+  device    String? // Mobile/Desktop
+  createdAt DateTime @default(now())
+
+  @@index([createdAt]) // Index để query theo ngày nhanh hơn
+  @@map("web_visits")
+}
+
+model ActiveSession {
+  id         String   @id // Session ID (Lưu trong cookie trình duyệt)
+  userAgent  String?
+  lastActive DateTime @default(now()) // Thời gian tương tác cuối cùng
+
+  @@map("active_sessions")
+}
